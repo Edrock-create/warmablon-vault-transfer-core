@@ -47,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p work
-          python - <<'PY'
+          python - <<'PY' > work/source-url.txt
           import os
           from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
           p = urlsplit(os.environ['SOURCE_URL'])
@@ -55,7 +55,6 @@ jobs:
           q['dl'] = '1'
           print(urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), p.fragment)))
           PY
-          > work/source-url.txt
           curl --fail --location --silent --show-error --retry 3 "$(cat work/source-url.txt)" -o work/asset.bin
           test -s work/asset.bin
           echo "Downloaded bytes: $(wc -c < work/asset.bin)"
