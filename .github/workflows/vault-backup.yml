@@ -35,8 +35,9 @@ jobs:
           import os, re
           from urllib.parse import urlparse
           u = urlparse(os.environ['SOURCE_URL'])
-          if u.scheme != 'https' or u.hostname not in {'dropbox.com', 'www.dropbox.com'}:
-              raise SystemExit('source_url must be an HTTPS Dropbox shared link')
+          host = (u.hostname or '').lower()
+          if u.scheme != 'https' or not (host in {'dropbox.com', 'www.dropbox.com'} or host.endswith('.dl.dropboxusercontent.com')):
+              raise SystemExit('source_url must be an HTTPS Dropbox shared or temporary download link')
           if not re.fullmatch(r'[0-9a-fA-F]{64}', os.environ['EXPECTED_SHA256']):
               raise SystemExit('expected_sha256 must contain exactly 64 hexadecimal characters')
           PY
