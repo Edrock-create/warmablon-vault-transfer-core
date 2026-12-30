@@ -1,0 +1,107 @@
+name: Warmablon Vault — Verified S3 Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: "Public Dropbox shared-file URL for the asset"
+        required: true
+        type: string
+      expected_sha256:
+        description: "Expected SHA-256 of the original file (64 hex characters)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: warmablon-vault-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Download, verify, version and verify S3 copy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate input URL and checksum
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: |
+          python - <<'PY'
+          import os, re
+          from urllib.parse import urlparse
+          u = urlparse(os.environ['SOURCE_URL'])
+          if u.scheme != 'https' or u.hostname not in {'dropbox.com', 'www.dropbox.com'}:
+              raise SystemExit('source_url must be an HTTPS Dropbox shared link')
+          if not re.fullmatch(r'[0-9a-fA-F]{64}', os.environ['EXPECTED_SHA256']):
+              raise SystemExit('expected_sha256 must contain exactly 64 hexadecimal characters')
+          PY
+
+      - name: Download source asset
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+          p = urlsplit(os.environ['SOURCE_URL'])
+          q = dict(parse_qsl(p.query, keep_blank_values=True))
+          q['dl'] = '1'
+          print(urlunsplit((p.scheme, p.netloc, p.path, urlencode(q), p.fragment)))
+          PY
+          > work/source-url.txt
+          curl --fail --location --silent --show-error --retry 3 "$(cat work/source-url.txt)" -o work/asset.bin
+          test -s work/asset.bin
+          echo "Downloaded bytes: $(wc -c < work/asset.bin)"
+
+      - name: Verify source SHA-256
+        env:
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: |
+          set -euo pipefail
+          ACTUAL="$(sha256sum work/asset.bin | awk '{print $1}')"
+          echo "Source SHA-256: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED_SHA256"
+
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::674289708817:role/WarmablonVaultGitHubActionsRole
+          aws-region: eu-west-1
+          role-session-name: WarmablonVaultBackup
+
+      - name: Upload versioned S3 object
+        id: upload
+        env:
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+        run: |
+          set -euo pipefail
+          KEY="01_MUSIC/ORIGINAL_AUDIO/The Devil Is Another's God.mp3"
+          RESULT="$(aws s3api put-object --bucket warmablon-independent-backup-674289708817-20261230 --key "$KEY" --body work/asset.bin --metadata "sha256=$EXPECTED_SHA256" --content-type audio/mpeg)"
+          VERSION_ID="$(python -c 'import json,sys; print(json.load(sys.stdin)["VersionId"])' <<< "$RESULT")"
+          echo "version_id=$VERSION_ID" >> "$GITHUB_OUTPUT"
+          echo "object_key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "Uploaded VersionId: $VERSION_ID"
+
+      - name: Independently download and verify S3 bytes
+        env:
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+          VERSION_ID: ${{ steps.upload.outputs.version_id }}
+          OBJECT_KEY: ${{ steps.upload.outputs.object_key }}
+        run: |
+          set -euo pipefail
+          aws s3api get-object --bucket warmablon-independent-backup-674289708817-20261230 --key "$OBJECT_KEY" --version-id "$VERSION_ID" work/s3-verified.bin >/dev/null
+          LOCAL_HASH="$(sha256sum work/asset.bin | awk '{print $1}')"
+          S3_HASH="$(sha256sum work/s3-verified.bin | awk '{print $1}')"
+          test "$LOCAL_HASH" = "$EXPECTED_SHA256"
+          test "$S3_HASH" = "$EXPECTED_SHA256"
+          test "$LOCAL_HASH" = "$S3_HASH"
+          echo "PASS — downloaded S3 version matches expected SHA-256: $S3_HASH"
+          echo "Verified S3 VersionId: $VERSION_ID"
+          echo "Verified bytes: $(wc -c < work/s3-verified.bin)"
