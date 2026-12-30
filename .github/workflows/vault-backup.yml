@@ -3,10 +3,6 @@ name: Warmablon Vault — Verified S3 Backup
 on:
   workflow_dispatch:
     inputs:
-      source_url:
-        description: "Public Dropbox shared-file URL for the asset"
-        required: true
-        type: string
       expected_sha256:
         description: "Expected SHA-256 of the original file (64 hex characters)"
         required: true
@@ -26,25 +22,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Validate input URL and checksum
+      - name: Validate secret URL and checksum
         env:
-          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_URL: ${{ secrets.DROPBOX_SOURCE_URL }}
           EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
         run: |
           python - <<'PY'
           import os, re
           from urllib.parse import urlparse
-          u = urlparse(os.environ['SOURCE_URL'])
+          source = os.environ.get('SOURCE_URL', '')
+          u = urlparse(source)
           host = (u.hostname or '').lower()
+          if not source:
+              raise SystemExit('Missing repository Actions secret: DROPBOX_SOURCE_URL')
           if u.scheme != 'https' or not (host in {'dropbox.com', 'www.dropbox.com'} or host.endswith('.dl.dropboxusercontent.com')):
-              raise SystemExit('source_url must be an HTTPS Dropbox shared or temporary download link')
+              raise SystemExit('DROPBOX_SOURCE_URL must be an HTTPS Dropbox download URL')
           if not re.fullmatch(r'[0-9a-fA-F]{64}', os.environ['EXPECTED_SHA256']):
               raise SystemExit('expected_sha256 must contain exactly 64 hexadecimal characters')
+          print('Secret URL and SHA-256 format validated; secret value withheld.')
           PY
 
       - name: Download source asset
         env:
-          SOURCE_URL: ${{ inputs.source_url }}
+          SOURCE_URL: ${{ secrets.DROPBOX_SOURCE_URL }}
         run: |
           set -euo pipefail
           mkdir -p work
